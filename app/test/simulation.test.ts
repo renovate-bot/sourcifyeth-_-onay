@@ -19,6 +19,8 @@ const IMPL: Hex = '0x3333333333333333333333333333333333333333'
 const PAYEE: Hex = '0x4444444444444444444444444444444444444444'
 // An EIP-7702 account that delegates to IMPL.
 const DELEGATED: Hex = '0x5555555555555555555555555555555555555555'
+const PRICED: Hex = '0x6666666666666666666666666666666666666666'
+const PROBED: Hex = '0x7777777777777777777777777777777777777777'
 
 const SOURCE = `
 pragma solidity 0.8.24;
@@ -31,6 +33,15 @@ contract Impl {
   uint public n;
   // Payable: a delegatecall keeps the value of the call that made it.
   function set(uint v) external payable { n = v; }
+}
+// The base fee of the fake block is 1 gwei.
+contract Priced {
+  function branch() external { if (tx.gasprice > 1 gwei) Callee(${CALLEE}).bump(); }
+}
+// Only the probe of the effects reads the gas price.
+contract Probed {
+  function touch() external {}
+  function balanceOf(address) external view returns (uint) { return tx.gasprice; }
 }
 contract Caller {
   uint public n;
@@ -67,11 +78,13 @@ type Fake = ChainRead & { asked: string[] }
 // A chain with the compiled contracts at their addresses, one ether for
 // the sender, and no account anywhere else. It records each read.
 async function chain(): Promise<Fake> {
-  const { Caller, Callee, Impl } = await contracts
+  const { Caller, Callee, Impl, Priced, Probed } = await contracts
   const code: Record<string, Hex> = {
     [CALLER]: Caller.runtime,
     [CALLEE]: Callee.runtime,
     [IMPL]: Impl.runtime,
+    [PRICED]: Priced.runtime,
+    [PROBED]: Probed.runtime,
     [DELEGATED]: `0xef0100${IMPL.slice(2)}`,
   }
   const asked: string[] = []
@@ -102,8 +115,8 @@ const RPC: ChainConfig = { id: 1, name: 'test', mode: 'rpc', executionRpc: 'http
 const HELIOS: ChainConfig = { ...RPC, mode: 'helios' }
 
 async function call(signature: string, value = 0n, to: Hex = CALLER): Promise<Call> {
-  const { Caller, Impl } = await contracts
-  const selectors = { ...Impl.selectors, ...Caller.selectors }
+  const { Caller, Impl, Priced, Probed } = await contracts
+  const selectors = { ...Impl.selectors, ...Caller.selectors, ...Priced.selectors, ...Probed.selectors }
   return { from: SENDER, to, data: selectors[signature], value, gas: null }
 }
 
@@ -258,6 +271,42 @@ test('an EIP-7702 account: its delegate is a contract to check too', async () =>
       [IMPL, [DELEGATED]],
     ],
   )
+})
+
+test('code that branches on the gas price: the run says that it read the price', async () => {
+  const gate = simulationGateFor(RPC, await chain())
+  const { lines, log } = collect()
+  const branch = await call('branch()', 0n, PRICED)
+  // No fee in the request: the run uses the base fee, and the branch is not taken.
+  const low = await gate.run({ calls: [branch], block: 255 }, log)
+  assert.deepEqual(
+    low.touched.map(({ address }) => address),
+    [PRICED],
+  )
+  assert.equal(low.readsGasPrice, true)
+  // No mark on the line: the read is a hint, not a failure.
+  assert.deepEqual(
+    lines.find((line) => line.text.includes('gas price')),
+    { source: 'evm', text: 'the code reads the gas price · the wallet sets it' },
+  )
+  // The price of a wallet: the same call reaches one more contract.
+  const priced = { ...branch, fees: { gasPrice: 2_000_000_000n } }
+  const high = await simulationGateFor(RPC, await chain()).run({ calls: [priced], block: 255 }, collect().log)
+  assert.deepEqual(
+    high.touched.map(({ address }) => address),
+    [PRICED, CALLEE],
+  )
+  assert.equal(high.readsGasPrice, true)
+})
+
+test('a probe of the effects that reads the gas price does not count', async () => {
+  const { lines, log } = collect()
+  const touch = await call('touch()', 0n, PROBED)
+  const simulation = await simulationGateFor(RPC, await chain()).run({ calls: [touch], block: 255 }, log)
+  // The probe ran: balanceOf of the target, before and after.
+  assert.match(lines.find((line) => line.text.startsWith('effects'))?.text ?? '', /· [1-9]\d* probes$/)
+  assert.equal(simulation.readsGasPrice, false)
+  assert.ok(lines.every((line) => !line.text.includes('gas price')))
 })
 
 test('a batch runs its calls in order on the same state', async () => {

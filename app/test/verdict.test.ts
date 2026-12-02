@@ -58,6 +58,7 @@ const simulated = (error: string | null = null): GateState<Simulation> => ({
     reads: { accounts: 0, slots: 0 },
     diff: { accounts: [], slots: [] },
     fee: { gas: 0n, price: 0n, fromRequest: false },
+    readsGasPrice: false,
     effects: { status: 'skipped', reason: 'not in this test' },
   },
 })

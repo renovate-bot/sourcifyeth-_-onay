@@ -773,6 +773,11 @@ function Changes({ simulation, context, helios }: { simulation: Simulation; cont
           No dollar values: {prices.reason}. The amounts above do not depend on {PRICE_SOURCE}.
         </p>
       )}
+      {simulation.readsGasPrice && (
+        <p className="pb-1 text-xs text-amber-700">
+          The code reads the gas price, which your wallet sets. The result can differ at another price.
+        </p>
+      )}
       <p className="text-xs text-gray-400">
         Estimated on the state of block {simulation.header.number.toLocaleString('en-US')}. The result can differ when
         the transaction is mined.
