@@ -27,11 +27,23 @@ const TRANSACTION_METHODS = new Set(['eth_sendTransaction', 'eth_signTransaction
 const NO_ACCOUNT =
   'the typed data names no signing account · paste it as {"method": "eth_signTypedData_v4", "params": ["0x<your account>", <the typed data>]}'
 
+// The Safe app copies a transaction of a Safe without its chain and
+// without the address of the Safe.
+const NO_SAFE = 'the transaction of the Safe names no chain and no Safe · give the chain ID and the address of the Safe'
+
+// What the user adds to a transaction of a Safe, as typed in the card.
+export type SafeFields = { chainId: string; address: string }
+
+// The Safe runs the code of the target as its own. A call from the Safe
+// to the target would show another result.
+const DELEGATECALL =
+  'the transaction of the Safe is a delegatecall (operation 1) · Onay cannot simulate it from this form'
+
 // The forms: a raw transaction in hex, or JSON (a transaction or a
 // JSON-RPC request). The card refuses what the review would refuse, so
 // the user gets the reason at once.
-export function readPaste(text: string): AddRequestArgs {
-  const request = parse(text)
+export function readPaste(text: string, safe?: SafeFields): AddRequestArgs {
+  const request = parse(text, safe)
   const problem = requestProblem(request)
   if (problem) throw new Error(`the request could not be read · ${problem}`)
   const unchecked = uncheckedPart(request)
@@ -42,7 +54,24 @@ export function readPaste(text: string): AddRequestArgs {
   return request
 }
 
-function parse(text: string): AddRequestArgs {
+// True if the text is a transaction of a Safe that names no chain or no
+// Safe. The card then asks for both.
+export function needsSafeFields(text: string): boolean {
+  try {
+    const json: unknown = JSON.parse(text)
+    if (typeof json !== 'object' || json === null) return false
+    const object = json as Record<string, unknown>
+    return isSafeTransaction(object) && (object.chainId === undefined || !isAddress(object.from))
+  } catch {
+    return false
+  }
+}
+
+function isSafeTransaction(object: Record<string, unknown>): boolean {
+  return typeof object.method !== 'string' && object.operation !== undefined && object.safeTxGas !== undefined
+}
+
+function parse(text: string, safe?: SafeFields): AddRequestArgs {
   // A terminal breaks long hex into lines.
   const hex = text.replace(/\s+/g, '')
   if (/^0x[0-9a-f]+$/i.test(hex)) return rawTransaction(hex)
@@ -56,6 +85,7 @@ function parse(text: string): AddRequestArgs {
   const object = json as Record<string, unknown>
   if (typeof object.method === 'string') return readRpc(object.method, object.params)
   if (isTypedData(object)) throw new Error(NO_ACCOUNT)
+  if (isSafeTransaction(object)) return safeTransaction(object, safe)
   if (object.to === undefined && object.data === undefined && object.input === undefined) {
     throw new Error('the JSON is not a transaction or a JSON-RPC request')
   }
@@ -73,6 +103,23 @@ function readRpc(method: string, params: unknown): AddRequestArgs {
   const typed = method === 'eth_signTypedData_v3' || method === 'eth_signTypedData_v4'
   if (typed && !isAddress(params[0])) throw new Error(NO_ACCOUNT)
   return { method, params, signed: false }
+}
+
+// A transaction of a Safe, as the Safe app copies it: the fields of a
+// SafeTx. It becomes the call that the Safe makes, with the Safe as the
+// sender. The gas fields and the nonce of the Safe are no part of that
+// call. The fields of the card fill in only what the JSON does not name.
+function safeTransaction(safeTx: Record<string, unknown>, safe?: SafeFields): AddRequestArgs {
+  const typedChain = safe && /^[0-9]+$/.test(safe.chainId.trim()) ? Number(safe.chainId.trim()) : undefined
+  const chainId = safeTx.chainId ?? typedChain
+  const from = isAddress(safeTx.from) ? safeTx.from : safe?.address.trim()
+  if (chainId === undefined || !isAddress(from)) throw new Error(NO_SAFE)
+  if (safeTx.operation !== 0 && safeTx.operation !== '0') throw new Error(DELEGATECALL)
+  const { to, data } = safeTx
+  // The Safe app gives the value in decimal.
+  const value =
+    typeof safeTx.value === 'string' && /^[0-9]+$/.test(safeTx.value) ? toQuantity(safeTx.value) : safeTx.value
+  return { method: 'eth_sendTransaction', params: [{ chainId, from, to, value, data }], signed: false }
 }
 
 // Loose on purpose: a paste that looks like typed data gets the hint

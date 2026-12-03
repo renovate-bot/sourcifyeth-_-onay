@@ -19,6 +19,7 @@ import {
 } from '@ethereum-sourcify/clear-signing'
 import { formatUnits, keccak256, toUtf8Bytes } from 'ethers'
 import { isAddress, requestProblem, signedDomain } from '../gates/request.ts'
+import { innerCallOf } from '../gates/safe.ts'
 import type { Hex, SigningRequest } from '../messages.ts'
 import { decodeCalldata, type Decoded } from './decode.ts'
 
@@ -47,12 +48,20 @@ export type Call = {
   // that one as the implementation.
   decodedBy: { address: Hex; name: string | null; proxyType: string | null } | null
   source: DescriptorSource | null
+  // The transaction that a smart account runs inside this call, for an
+  // execTransaction of a Safe that the verified ABI decoded.
+  inner: Inner | null
   // False if the descriptor rendered as a preview: no auditor the user
   // trusts attested it, or the attestation could not be checked.
   attested: boolean
   // Why the attestation could not be checked, when that is the case.
   attestationError: string | null
 }
+
+// The inner transaction, rendered as a call of its own with the account
+// as the sender. A delegatecall gets no descriptor: a descriptor of the
+// target describes a call to it, not its code run as the account.
+export type Inner = { delegatecall: boolean; call: Call }
 
 export type Rendering =
   | { kind: 'transaction'; from: Hex | null; call: Call }
@@ -239,27 +248,35 @@ async function attempt(
   return { display: preview, attested: false, attestationError }
 }
 
+// The calldata as the first verified ABI of the target decodes it.
+function decodeWith(abis: Abis, to: Hex | null, data: Hex): Pick<Call, 'verified' | 'decoded' | 'decodedBy'> {
+  const sources = to ? abis(to) : []
+  if (data !== '0x') {
+    for (const { address, name, abi, proxyType } of sources) {
+      const decoded = decodeCalldata(abi, data)
+      if (decoded) return { verified: true, decoded, decodedBy: { address, name, proxyType } }
+    }
+  }
+  return { verified: sources.length > 0, decoded: null, decodedBy: null }
+}
+
 async function renderCall(
   call: { to: Hex | null; data: Hex; value: bigint | null },
   from: Hex | null,
   options: RenderOptions,
+  { nested = false, describe = true } = {},
 ): Promise<Call> {
   const { to, data, value } = call
-  const sources = to ? options.abis(to) : []
-  const verified = sources.length > 0
-  let decoded: Decoded | null = null
-  let decodedBy: Call['decodedBy'] = null
-  if (data !== '0x') {
-    for (const { address, name, abi, proxyType } of sources) {
-      decoded = decodeCalldata(abi, data)
-      if (decoded) {
-        decodedBy = { address, name, proxyType }
-        break
-      }
-    }
+  const { verified, decoded, decodedBy } = decodeWith(options.abis, to, data)
+  // One level only: the inner transaction of an inner transaction stays
+  // as calldata.
+  const innerCall = nested ? null : decoded && innerCallOf(decoded)
+  const inner = innerCall && {
+    delegatecall: innerCall.delegatecall,
+    call: await renderCall(innerCall, to, options, { nested: true, describe: !innerCall.delegatecall }),
   }
-  const empty = { to, data, value, display: null, verified, decoded, decodedBy, source: null }
-  if (!to || data === '0x') return { ...empty, attested: true, attestationError: null }
+  const empty = { to, data, value, display: null, verified, decoded, decodedBy, source: null, inner }
+  if (!to || data === '0x' || !describe) return { ...empty, attested: true, attestationError: null }
   const tx = { chainId: options.chainId, to, data, value: value ?? undefined, from: from ?? undefined }
   const { display, attested, attestationError } = await attempt((format_) => format(tx, format_), options.format)
   const source = rendered(display) ? await sourceOf(options, to) : null

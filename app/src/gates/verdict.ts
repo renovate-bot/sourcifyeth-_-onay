@@ -84,7 +84,7 @@ function chainVerdict({ chain, head, contracts }: Verification): Result {
 }
 
 // A transaction that was not simulated leaves its call tree unchecked.
-// A signature runs nothing, so it has nothing to simulate.
+// A signature runs nothing now, so it has nothing to simulate.
 function simulationVerdict({ simulation, runs }: Verification): Result {
   switch (simulation.status) {
     case 'waiting':
@@ -149,6 +149,12 @@ function callVerdict(call: Call, state: ClearSigning): Result {
   if (call.data === '0x') return PASSED
   if (call.to === null) return flagged('the transaction creates a contract, and nothing describes its code')
   if (rendered(call.display)) return call.attested ? PASSED : flagged(previewReason(call.attestationError, state))
+  // A descriptor for the transaction that a smart account runs counts
+  // as one for the call.
+  const inner = call.inner?.call
+  if (inner && rendered(inner.display)) {
+    return inner.attested ? PASSED : flagged(previewReason(inner.attestationError, state))
+  }
   if (call.decoded) return skipped('no descriptor · the verified ABI decodes the call')
   return flagged('neither a descriptor nor the verified ABI decodes the call')
 }

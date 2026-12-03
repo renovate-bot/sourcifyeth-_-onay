@@ -59,6 +59,7 @@ const simulated = (error: string | null = null): GateState<Simulation> => ({
     diff: { accounts: [], slots: [] },
     fee: { gas: 0n, price: 0n, fromRequest: false },
     readsGasPrice: false,
+    account: null,
     effects: { status: 'skipped', reason: 'not in this test' },
   },
 })
@@ -81,6 +82,7 @@ const call = (change: Partial<Call> = {}): Call => ({
   to: A,
   data: '0x12345678',
   value: 0n,
+  inner: null,
   display: { intent: 'Swap' } as DisplayModel,
   verified: true,
   decoded: null,
@@ -182,10 +184,13 @@ test('simulation: a revert fails, a call tree that was not checked warns, a sign
     status: 'flagged',
     reason: 'the transaction could not be simulated · the chain did not answer',
   })
-  const signature = { status: 'skipped', reason: 'a signature only · nothing runs on chain' } as const
+  const signature = {
+    status: 'skipped',
+    reason: 'a signature · what it allows on chain later is not simulated',
+  } as const
   assert.deepEqual(of(stepVerdicts(run({ simulation: signature, runs: false }), null), 'simulation'), {
     status: 'skipped',
-    reason: 'a signature only · nothing runs on chain',
+    reason: 'a signature · what it allows on chain later is not simulated',
   })
 })
 
@@ -282,5 +287,21 @@ test('clearSigning: still running, a rendering that failed, nothing to render', 
   assert.deepEqual(of(stepVerdicts(run(), none), 'clearSigning'), {
     status: 'skipped',
     reason: 'eth_sign is not covered',
+  })
+})
+
+test('clearSigning: a descriptor for the transaction of a smart account counts for the call', () => {
+  const decoded = { name: 'execTransaction', selector: '0x6a761202' as Hex, signature: 'execTransaction()', params: [] }
+  const outer = (inner: Call) =>
+    call({ display: {} as DisplayModel, source: null, decoded, inner: { delegatecall: false, call: inner } })
+  assert.deepEqual(of(stepVerdicts(run(), rendered(outer(call()))), 'clearSigning'), { status: 'passed', reason: null })
+  assert.deepEqual(of(stepVerdicts(run(), rendered(outer(call({ attested: false })))), 'clearSigning'), {
+    status: 'flagged',
+    reason: 'no auditor you trust attested the descriptor',
+  })
+  const bare = outer(call({ display: {} as DisplayModel, source: null }))
+  assert.deepEqual(of(stepVerdicts(run(), rendered(bare)), 'clearSigning'), {
+    status: 'skipped',
+    reason: 'no descriptor · the verified ABI decodes the call',
   })
 })

@@ -9,11 +9,15 @@ import { chainById, chainName } from './chains.ts'
 import { formatAmount } from './clear-signing/render.ts'
 import { chainInfoOf, clearSigningFor } from './clear-signing/store.ts'
 import { fieldsOf, type CallFields, type Delegation, type Fields } from './compare/fields.ts'
+import { paramsStruct } from './compare/message.ts'
+import { innerCallOf } from './gates/safe.ts'
 import type { StepInfo, StepVerdict } from './gates/verdict.ts'
 import type { Verification } from './gates/verification.ts'
 import { LocallyVerifiedIcon } from './Icons.tsx'
 import type { Hex, SigningRequest } from './messages.ts'
 import { Hint, ListRow, Notice, Step } from './Step.tsx'
+import { Tabs } from './Tabs.tsx'
+import { MessageFields } from './TypedMessage.tsx'
 
 type Currency = { symbol: string; decimals: number } | null
 
@@ -55,30 +59,61 @@ function DigestValue({ value }: { value: Hex }) {
   )
 }
 
+// A part of the step that opens on demand.
+function Fold({ label, children }: { label: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="pt-2">
+      <button
+        onClick={() => setOpen((value) => !value)}
+        className="font-mono text-xs text-gray-400 transition-colors hover:text-gray-600"
+      >
+        {label} {open ? '▴' : '▾'}
+      </button>
+      {open && <div className="pt-1.5">{children}</div>}
+    </div>
+  )
+}
+
 // One ERC-8213 digest, as the mock shows it. `parts` are the hashes that
-// make up the digest, which some wallets show in its place.
+// make up the digest, which some wallets show in its place. With a
+// `note`, the note shows and the rest opens on demand.
 function DigestBox({
   label,
   value,
   children,
   parts = [],
+  note,
 }: {
   label: string
   value: Hex
   children: ReactNode
   parts?: { label: string; value: Hex }[]
+  note?: string
 }) {
-  return (
-    <div className="mt-2 rounded-lg border border-gray-200 bg-gray-50 p-4">
-      <p className="font-mono text-xs text-gray-500">{label}</p>
-      <DigestValue value={value} />
-      <p className="pt-2 text-xs leading-relaxed text-gray-500">{children}</p>
+  const details = (
+    <>
+      <p className="text-xs leading-relaxed text-gray-500">{children}</p>
       {parts.map((part) => (
         <div key={part.label} className="pt-3">
           <p className="font-mono text-xs text-gray-500">{part.label}</p>
           <DigestValue value={part.value} />
         </div>
       ))}
+    </>
+  )
+  return (
+    <div className="mt-2 rounded-lg border border-gray-200 bg-gray-50 p-4">
+      <p className="font-mono text-xs text-gray-500">{label}</p>
+      <DigestValue value={value} />
+      {note === undefined ? (
+        <div className="pt-2">{details}</div>
+      ) : (
+        <>
+          <p className="pt-2 text-xs leading-relaxed text-gray-500">{note}</p>
+          <Fold label="Domain Hash, Message Hash, and what a match proves">{details}</Fold>
+        </>
+      )}
     </div>
   )
 }
@@ -110,6 +145,40 @@ function FunctionName({
       {name} ·{' '}
     </span>
   ) : null
+}
+
+// The parameters of the execTransaction of a Safe as the verified ABI
+// decodes them, once the Clear Signing step has them. The Safe app shows
+// the same values. The number comes first, because a wallet without the
+// ABI shows only numbers.
+function CallParams({
+  request,
+  verification,
+  index,
+}: {
+  request: SigningRequest
+  verification: Verification
+  index: number
+}) {
+  const store = clearSigningFor(request, verification)
+  const { rendering } = useSyncExternalStore(store.subscribe, store.getSnapshot)
+  const call =
+    rendering?.kind === 'transaction' ? rendering.call : rendering?.kind === 'batch' ? rendering.calls[index] : null
+  const decoded = call?.decoded
+  if (!decoded || !innerCallOf(decoded)) return null
+  return (
+    <div className="pb-2">
+      <p className="pb-1 text-sm text-gray-500">Parameters of {decoded.name}</p>
+      <p className="mb-2 rounded-lg border-l-2 border-cerulean-blue-500 bg-cerulean-blue-100 px-3 py-2 text-sm leading-relaxed text-gray-800">
+        <span className="font-semibold">Compare these values with the Safe app.</span> It shows them in the details of
+        the transaction. The names and the types come from the verified ABI. A wallet without the ABI numbers the
+        parameters the same way, as Param #1 and so on.
+      </p>
+      <div className="rounded-lg border border-gray-200 bg-white/70 px-3 py-1">
+        <MessageFields struct={paramsStruct(decoded.params)} />
+      </div>
+    </div>
+  )
 }
 
 // Many wallets show the calldata in full, so it opens here too.
@@ -265,6 +334,7 @@ function FieldsView({
             </ListRow>
             <CallRows call={fields.call} index={0} currency={currency} request={request} verification={verification} />
           </dl>
+          {verification.chain && <CallParams request={request} verification={verification} index={0} />}
           <CalldataDigest call={fields.call} />
           <dl className={`${LIST} pt-1`}>
             <SignerRow signer={fields.from} />
@@ -296,6 +366,7 @@ function FieldsView({
                     verification={verification}
                   />
                 </dl>
+                {verification.chain && <CallParams request={request} verification={verification} index={index} />}
                 <CalldataDigest call={call} />
               </div>
             ))}
@@ -326,7 +397,7 @@ function FieldsView({
                 {domain.version !== null && <span className="text-gray-500"> · version {domain.version}</span>}
               </span>
             </ListRow>
-            <ListRow label="Verifying contract">
+            <ListRow label="Verifying contract" note="MetaMask names it Interacting with">
               {domain.verifyingContract ? (
                 <Address value={domain.verifyingContract} />
               ) : (
@@ -338,6 +409,22 @@ function FieldsView({
             </ListRow>
             <SignerRow signer={fields.signer} />
           </dl>
+          <p className="pt-2 pb-1 text-sm text-gray-500">Message</p>
+          <div className="rounded-lg border border-gray-200 bg-white/70 p-3">
+            <Tabs
+              tabs={[
+                { label: 'Fields', content: <MessageFields struct={fields.message} /> },
+                { label: 'JSON', content: <MessageBlock>{fields.json}</MessageBlock> },
+              ]}
+            />
+          </div>
+          <Fold label="How wallets show the message">
+            <Callout tone="gray">
+              MetaMask and Ambire list the fields: MetaMask starts each name with a capital letter, such as BaseGas for
+              baseGas, and shortens each address. Rabby, Phantom, Coinbase Wallet, and Rainbow show JSON, and the order
+              of its parts can differ. A hardware wallet can show only the Domain Hash and the Message Hash.
+            </Callout>
+          </Fold>
           {digests ? (
             <DigestBox
               label="EIP-712 Digest"
@@ -346,6 +433,11 @@ function FieldsView({
                 { label: 'Domain Hash', value: digests.domainHash },
                 { label: 'Message Hash', value: digests.messageHash },
               ]}
+              note={
+                fields.primaryType === 'SafeTx'
+                  ? 'The Safe app shows this digest as the safeTxHash.'
+                  : 'Compare it if your wallet shows a digest.'
+              }
             >
               If your wallet shows this digest, it must be the same. A match proves that your wallet signs the same
               typed data. Some wallets show the two parts below instead. The Message Hash covers only the message: if
@@ -417,7 +509,7 @@ function MessageBlock({ children }: { children: string }) {
 }
 
 const EXPLAINER =
-  'A page can show Onay one request and your wallet another. Find each value here on the confirmation screen of your wallet: one that differs gives the page away. MetaMask and Rabby show no digest. The case of hex letters does not matter. A click on an address or a digest copies it.'
+  'A page can show Onay one request and your wallet another. Find each value here on the confirmation screen of your wallet: one that differs gives the page away. MetaMask and Rabby show no digest, so compare the fields of a message there. The case of hex letters does not matter. A click on an address or a digest copies it.'
 
 // One line for each step: its number, its title, and the reason.
 function verdictLine({ step, reason }: StepVerdict, steps: StepInfo[], verb: string | null): string {
