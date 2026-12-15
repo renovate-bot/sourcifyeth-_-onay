@@ -24,12 +24,12 @@ x25519-dalek = { version = "=3.0.0", features = ["static_secrets"] }
 hkdf = "=0.13.0"
 sha2 = "=0.11.3"
 aes-gcm = "=0.11.1"
-getrandom = "=0.4.3"
+getrandom = "=0.4.4"
 base64 = "=0.23.1"
 # The Helios light client. It is not on crates.io: pinned to tag 0.12.1.
 helios-ethereum = { git = "https://github.com/a16z/helios", rev = "77a88ee29cae45c9fdc7d9c776b58cb2fd78f8b5" }
 # Types of the Helios API. Same version as in Helios's tree.
-alloy = { version = "=2.6.1", default-features = false, features = ["eips", "rpc-types-eth"] }
+alloy = { version = "=2.7.0", default-features = false, features = ["eips", "rpc-types-eth"] }
 
 [target.'cfg(unix)'.dependencies]
 # Peer credentials of the socket, and on macOS the parent process. Already in tauri's tree.
